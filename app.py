@@ -1,0 +1,142 @@
+import hmac
+import io
+import json
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import altair as alt
+import pandas as pd
+import requests
+import streamlit as st
+
+from excel_parser import parse_workbook
+
+st.set_page_config(page_title="My tips and cash", page_icon="💰")
+TZ = ZoneInfo("Europe/Copenhagen")
+
+
+def today():
+    return datetime.now(TZ).date()
+
+
+# ---------- data ----------
+def download_file():
+    cfg = st.secrets["dropbox"]
+    token = requests.post(
+        "https://api.dropboxapi.com/oauth2/token",
+        data={"grant_type": "refresh_token", "refresh_token": cfg["refresh_token"]},
+        auth=(cfg["app_key"], cfg["app_secret"]),
+        timeout=30,
+    )
+    if not token.ok:
+        raise RuntimeError(f"Dropbox login failed ({token.status_code}): {token.text[:300]}")
+    res = requests.post(
+        "https://content.dropboxapi.com/2/files/download",
+        headers={
+            "Authorization": f"Bearer {token.json()['access_token']}",
+            "Dropbox-API-Arg": json.dumps({"path": cfg["file_path"]}),
+        },
+        timeout=60,
+    )
+    if not res.ok:
+        raise RuntimeError(f"Dropbox could not give the file ({res.status_code}): {res.text[:300]}")
+    return res.content
+
+
+@st.cache_data(ttl=600, show_spinner="Reading the Excel file from Dropbox...")
+def load_data(my_name):
+    local = st.secrets.get("LOCAL_EXCEL")  # optional: test with a file on your computer
+    content = open(local, "rb").read() if local else download_file()
+    sheets = pd.read_excel(io.BytesIO(content), sheet_name=None, header=None)
+    df = parse_workbook(sheets, my_name, today().year)
+    return df, datetime.now(TZ).strftime("%d %b %H:%M")
+
+
+def bar_chart(d, col, label, color, total):
+    x = alt.X("work_date:O", timeUnit="yearmonthdate", title=None,
+              axis=alt.Axis(format="%d %b", labelAngle=-45))
+    chart = alt.Chart(d).mark_bar(color=color).encode(
+        x=x,
+        y=alt.Y(f"{col}:Q", title=label),
+        tooltip=[alt.Tooltip("work_date:T", title="Date", format="%a %d %b %Y"),
+                 alt.Tooltip(f"{col}:Q", title=label, format=".2f")],
+    )
+    if len(d) <= 31:
+        chart = chart + alt.Chart(d).mark_text(dy=-6, fontSize=11).encode(
+            x=x, y=f"{col}:Q", text=alt.Text(f"{col}:Q", format=".2~f"))
+    return chart.properties(height=340, width="container", title=f"{label}: {total:,.2f}")
+
+
+# ---------- login ----------
+if not st.session_state.get("ok"):
+    st.title("My tips and cash")
+    with st.form("login"):
+        password = st.text_input("Password", type="password")
+        if st.form_submit_button("Log in"):
+            if hmac.compare_digest(password.encode(), st.secrets["APP_PASSWORD"].encode()):
+                st.session_state["ok"] = True
+                st.rerun()
+            st.error("Wrong password.")
+    st.stop()
+
+my_name = st.secrets.get("MY_NAME", "Rabinson")
+st.title("My tips and cash")
+if st.sidebar.button("Log out"):
+    st.session_state.clear()
+    st.rerun()
+if st.sidebar.button("Refresh data now"):
+    st.cache_data.clear()
+    st.rerun()
+
+try:
+    df, fetched = load_data(my_name)
+except Exception as e:
+    st.error(f"Could not read the Excel file. {e}")
+    st.stop()
+st.sidebar.caption(f"Data read from Dropbox at {fetched}")
+
+# ---------- range ----------
+first, last = df["work_date"].min(), df["work_date"].max()
+default_start = max(first, last.replace(day=1))
+mode = st.radio("Choose the range with", ["Slider", "Exact dates"], horizontal=True)
+if mode == "Slider" and first < last:
+    start, end = st.slider("Date range", min_value=first, max_value=last,
+                           value=(default_start, last), format="DD MMM YYYY")
+else:
+    c1, c2 = st.columns(2)
+    start = c1.date_input("From", value=default_start, min_value=first, max_value=last, key="start")
+    end = c2.date_input("To", value=last, min_value=first, max_value=last, key="end")
+
+if start > end:
+    st.error("The first date must not be after the second date.")
+    st.stop()
+
+rng = df[(df["work_date"] >= start) & (df["work_date"] <= end)].copy()
+rng["work_date"] = pd.to_datetime(rng["work_date"])
+tip_days = rng[rng["tips"] > 0]
+cash_days = rng[rng["holder"] & rng["cih"].notna()]
+
+m1, m2, m3, m4, m5 = st.columns(5)
+m1.metric("Tips total", f"{rng['tips'].sum():,.2f}")
+m2.metric("Days with tips", len(tip_days))
+m3.metric("Average tips per day", f"{tip_days['tips'].mean():,.2f}" if len(tip_days) else "-")
+m4.metric("Cash in hand", f"{cash_days['cih'].sum():,.2f}")
+m5.metric("Days holding cash", len(cash_days))
+
+tab_tips, tab_cash = st.tabs(["Tips", "Cash in hand"])
+with tab_tips:
+    if rng.empty:
+        st.info("No days in this range.")
+    else:
+        st.altair_chart(bar_chart(rng, "tips", "Tips", "#1f77b4", rng["tips"].sum()))
+with tab_cash:
+    if cash_days.empty:
+        st.info("You did not hold the cash on any day in this range.")
+    else:
+        st.altair_chart(bar_chart(cash_days, "cih", "Cash in hand", "#ff7f0e", cash_days["cih"].sum()))
+
+with st.expander("Show the rows"):
+    table = rng.assign(work_date=rng["work_date"].dt.date)[["work_date", "tips", "cih", "holder"]]
+    table = table.rename(columns={"tips": "Tips", "cih": "Cash in hand (CIH)", "holder": "I held the cash"})
+    st.dataframe(table, hide_index=True)
+    st.download_button("Download as CSV", table.to_csv(index=False), "my_tips_and_cash.csv", "text/csv")
