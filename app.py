@@ -2,6 +2,7 @@ import hmac
 import io
 import json
 from datetime import datetime
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from zoneinfo import ZoneInfo
 
 import altair as alt
@@ -20,8 +21,14 @@ def today():
 
 
 # ---------- data ----------
-def download_file():
-    cfg = st.secrets["dropbox"]
+def direct_url(link):
+    parts = urlparse(link)
+    query = dict(parse_qsl(parts.query))
+    query["dl"] = "1"  # dl=1 makes Dropbox send the file itself instead of a web page
+    return urlunparse(parts._replace(query=urlencode(query)))
+
+
+def access_token(cfg):
     token = requests.post(
         "https://api.dropboxapi.com/oauth2/token",
         data={"grant_type": "refresh_token", "refresh_token": cfg["refresh_token"]},
@@ -30,12 +37,30 @@ def download_file():
     )
     if not token.ok:
         raise RuntimeError(f"Dropbox login failed ({token.status_code}): {token.text[:300]}")
+    return token.json()["access_token"]
+
+
+def download_file():
+    cfg = st.secrets["dropbox"]
+    link = cfg.get("share_link")
+
+    if link and not cfg.get("refresh_token"):
+        # Anyone-with-the-link share: no Dropbox login needed.
+        res = requests.get(direct_url(link), timeout=60)
+        if not res.ok or not res.content.startswith(b"PK"):
+            raise RuntimeError(
+                "The share link did not give the Excel file. It may need a Dropbox login, "
+                "so use the app key, secret and refresh token as well."
+            )
+        return res.content
+
+    if link:
+        url, arg = "https://content.dropboxapi.com/2/sharing/get_shared_link_file", {"url": link}
+    else:
+        url, arg = "https://content.dropboxapi.com/2/files/download", {"path": cfg["file_path"]}
     res = requests.post(
-        "https://content.dropboxapi.com/2/files/download",
-        headers={
-            "Authorization": f"Bearer {token.json()['access_token']}",
-            "Dropbox-API-Arg": json.dumps({"path": cfg["file_path"]}),
-        },
+        url,
+        headers={"Authorization": f"Bearer {access_token(cfg)}", "Dropbox-API-Arg": json.dumps(arg)},
         timeout=60,
     )
     if not res.ok:
