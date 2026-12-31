@@ -77,19 +77,41 @@ def load_data(my_name):
     return df, datetime.now(TZ).strftime("%d %b %H:%M")
 
 
+NEGATIVE = "#e53935"
+
+
 def bar_chart(d, col, label, color, total):
     x = alt.X("work_date:O", timeUnit="yearmonthdate", title=None,
               axis=alt.Axis(format="%d %b", labelAngle=-45))
-    chart = alt.Chart(d).mark_bar(color=color).encode(
+    value = alt.datum[col]
+    chart = alt.Chart(d).mark_bar().encode(
         x=x,
         y=alt.Y(f"{col}:Q", title=f"{label} (DKK)"),
+        color=alt.condition(value < 0, alt.value(NEGATIVE), alt.value(color)),
         tooltip=[alt.Tooltip("work_date:T", title="Date", format="%a %d %b %Y"),
                  alt.Tooltip(f"{col}:Q", title=f"{label} (DKK)", format=".2f")],
     )
     if len(d) <= 31:
-        chart = chart + alt.Chart(d).mark_text(dy=-6, fontSize=11).encode(
+        above = alt.Chart(d).transform_filter(value >= 0).mark_text(dy=-6, fontSize=11).encode(
             x=x, y=f"{col}:Q", text=alt.Text(f"{col}:Q", format=".2~f"))
+        below = alt.Chart(d).transform_filter(value < 0).mark_text(dy=12, fontSize=11, color=NEGATIVE).encode(
+            x=x, y=f"{col}:Q", text=alt.Text(f"{col}:Q", format=".2~f"))
+        chart = chart + above + below
     return chart.properties(height=340, width="container", title=f"{label}: {total:,.2f} DKK")
+
+
+def show_money(column, label, value):
+    """A summary number, shown in red when it is below zero."""
+    text = f"{value:,.2f} DKK"
+    if value < 0:
+        column.caption(label)
+        column.markdown(f"## :red[{text}]")
+    else:
+        column.metric(label, text)
+
+
+def red_if_negative(v):
+    return "color: #e53935" if isinstance(v, (int, float)) and v < 0 else ""
 
 
 # ---------- login ----------
@@ -144,8 +166,8 @@ with tab_range:
         cash_days = rng[rng["holder"] & rng["cih"].notna()]
 
         m1, m2 = st.columns(2)
-        m1.metric("Tips total", f"{rng['tips'].sum():,.2f} DKK")
-        m2.metric("Cash in hand", f"{cash_days['cih'].sum():,.2f} DKK")
+        show_money(m1, "Tips total", rng["tips"].sum())
+        show_money(m2, "Cash in hand", cash_days["cih"].sum())
 
         sub_tips, sub_cash = st.tabs(["Tips", "Cash in hand"])
         with sub_tips:
@@ -157,12 +179,12 @@ with tab_range:
             if cash_days.empty:
                 st.info("You did not hold the cash on any day in this range.")
             else:
-                st.altair_chart(bar_chart(cash_days, "cih", "Cash in hand", "#2ecc71", cash_days["cih"].sum()))
+                st.altair_chart(bar_chart(cash_days, "cih", "Cash in hand", "#8e44ad", cash_days["cih"].sum()))
 
         with st.expander("Show the rows"):
             table = rng.assign(work_date=rng["work_date"].dt.date)[["work_date", "tips", "cih", "holder"]]
             table = table.rename(columns={"tips": "Tips (DKK)", "cih": "Cash in hand (DKK)", "holder": "I held the cash"})
-            st.dataframe(table, hide_index=True)
+            st.dataframe(table.style.map(red_if_negative, subset=["Tips (DKK)", "Cash in hand (DKK)"]), hide_index=True)
             st.download_button("Download as CSV", table.to_csv(index=False), "my_tips_and_cash.csv", "text/csv")
 
 # ---------- one day ----------
@@ -176,7 +198,10 @@ with tab_day:
         held = day_rows[day_rows["holder"] & day_rows["cih"].notna()]
         st.subheader(f"{pick:%A} {pick}")
         d1, d2 = st.columns(2)
-        d1.metric("Tips", f"{day_rows['tips'].sum():,.2f} DKK")
-        d2.metric("Cash in hand", f"{held['cih'].sum():,.2f} DKK" if len(held) else "-")
+        show_money(d1, "Tips", day_rows["tips"].sum())
+        if len(held):
+            show_money(d2, "Cash in hand", held["cih"].sum())
+        else:
+            d2.metric("Cash in hand", "-")
         if held.empty:
             st.caption("You did not hold the cash that day.")
