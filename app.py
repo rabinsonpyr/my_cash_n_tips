@@ -82,14 +82,14 @@ def bar_chart(d, col, label, color, total):
               axis=alt.Axis(format="%d %b", labelAngle=-45))
     chart = alt.Chart(d).mark_bar(color=color).encode(
         x=x,
-        y=alt.Y(f"{col}:Q", title=label),
+        y=alt.Y(f"{col}:Q", title=f"{label} (DKK)"),
         tooltip=[alt.Tooltip("work_date:T", title="Date", format="%a %d %b %Y"),
-                 alt.Tooltip(f"{col}:Q", title=label, format=".2f")],
+                 alt.Tooltip(f"{col}:Q", title=f"{label} (DKK)", format=".2f")],
     )
     if len(d) <= 31:
         chart = chart + alt.Chart(d).mark_text(dy=-6, fontSize=11).encode(
             x=x, y=f"{col}:Q", text=alt.Text(f"{col}:Q", format=".2~f"))
-    return chart.properties(height=340, width="container", title=f"{label}: {total:,.2f}")
+    return chart.properties(height=340, width="container", title=f"{label}: {total:,.2f} DKK")
 
 
 # ---------- login ----------
@@ -144,8 +144,8 @@ with tab_range:
         cash_days = rng[rng["holder"] & rng["cih"].notna()]
 
         m1, m2 = st.columns(2)
-        m1.metric("Tips total", f"{rng['tips'].sum():,.2f}")
-        m2.metric("Cash in hand", f"{cash_days['cih'].sum():,.2f}")
+        m1.metric("Tips total", f"{rng['tips'].sum():,.2f} DKK")
+        m2.metric("Cash in hand", f"{cash_days['cih'].sum():,.2f} DKK")
 
         sub_tips, sub_cash = st.tabs(["Tips", "Cash in hand"])
         with sub_tips:
@@ -157,11 +157,11 @@ with tab_range:
             if cash_days.empty:
                 st.info("You did not hold the cash on any day in this range.")
             else:
-                st.altair_chart(bar_chart(cash_days, "cih", "Cash in hand", "#ff7f0e", cash_days["cih"].sum()))
+                st.altair_chart(bar_chart(cash_days, "cih", "Cash in hand", "#2ecc71", cash_days["cih"].sum()))
 
         with st.expander("Show the rows"):
             table = rng.assign(work_date=rng["work_date"].dt.date)[["work_date", "tips", "cih", "holder"]]
-            table = table.rename(columns={"tips": "Tips", "cih": "Cash in hand (CIH)", "holder": "I held the cash"})
+            table = table.rename(columns={"tips": "Tips (DKK)", "cih": "Cash in hand (DKK)", "holder": "I held the cash"})
             st.dataframe(table, hide_index=True)
             st.download_button("Download as CSV", table.to_csv(index=False), "my_tips_and_cash.csv", "text/csv")
 
@@ -176,7 +176,7 @@ with tab_day:
         held = day_rows[day_rows["holder"] & day_rows["cih"].notna()]
         st.subheader(f"{pick:%A} {pick}")
         d1, d2 = st.columns(2)
-        d1.metric("Tips", f"{day_rows['tips'].sum():,.2f}")
-        d2.metric("Cash in hand", f"{held['cih'].sum():,.2f}" if len(held) else "-")
+        d1.metric("Tips", f"{day_rows['tips'].sum():,.2f} DKK")
+        d2.metric("Cash in hand", f"{held['cih'].sum():,.2f} DKK" if len(held) else "-")
         if held.empty:
             st.caption("You did not hold the cash that day.")
