@@ -120,48 +120,63 @@ except Exception as e:
     st.stop()
 st.sidebar.caption(f"Data read from Dropbox at {fetched}")
 
-# ---------- range ----------
+# ---------- layout ----------
 first, last = df["work_date"].min(), df["work_date"].max()
-default_start = max(first, last.replace(day=1))
-mode = st.radio("Choose the range with", ["Slider", "Exact dates"], horizontal=True)
-if mode == "Slider" and first < last:
-    start, end = st.slider("Date range", min_value=first, max_value=last,
-                           value=(default_start, last), format="DD MMM YYYY")
-else:
-    c1, c2 = st.columns(2)
-    start = c1.date_input("From", value=default_start, min_value=first, max_value=last, key="start")
-    end = c2.date_input("To", value=last, min_value=first, max_value=last, key="end")
+tab_range, tab_day = st.tabs(["Date range", "One day"])
 
-if start > end:
-    st.error("The first date must not be after the second date.")
-    st.stop()
-
-rng = df[(df["work_date"] >= start) & (df["work_date"] <= end)].copy()
-rng["work_date"] = pd.to_datetime(rng["work_date"])
-tip_days = rng[rng["tips"] > 0]
-cash_days = rng[rng["holder"] & rng["cih"].notna()]
-
-m1, m2, m3, m4, m5 = st.columns(5)
-m1.metric("Tips total", f"{rng['tips'].sum():,.2f}")
-m2.metric("Days with tips", len(tip_days))
-m3.metric("Average tips per day", f"{tip_days['tips'].mean():,.2f}" if len(tip_days) else "-")
-m4.metric("Cash in hand", f"{cash_days['cih'].sum():,.2f}")
-m5.metric("Days holding cash", len(cash_days))
-
-tab_tips, tab_cash = st.tabs(["Tips", "Cash in hand"])
-with tab_tips:
-    if rng.empty:
-        st.info("No days in this range.")
+# ---------- date range ----------
+with tab_range:
+    default_start = max(first, last.replace(day=1))
+    mode = st.radio("Choose the range with", ["Slider", "Exact dates"], horizontal=True)
+    if mode == "Slider" and first < last:
+        start, end = st.slider("Date range", min_value=first, max_value=last,
+                               value=(default_start, last), format="DD MMM YYYY")
     else:
-        st.altair_chart(bar_chart(rng, "tips", "Tips", "#1f77b4", rng["tips"].sum()))
-with tab_cash:
-    if cash_days.empty:
-        st.info("You did not hold the cash on any day in this range.")
-    else:
-        st.altair_chart(bar_chart(cash_days, "cih", "Cash in hand", "#ff7f0e", cash_days["cih"].sum()))
+        c1, c2 = st.columns(2)
+        start = c1.date_input("From", value=default_start, min_value=first, max_value=last, key="start")
+        end = c2.date_input("To", value=last, min_value=first, max_value=last, key="end")
 
-with st.expander("Show the rows"):
-    table = rng.assign(work_date=rng["work_date"].dt.date)[["work_date", "tips", "cih", "holder"]]
-    table = table.rename(columns={"tips": "Tips", "cih": "Cash in hand (CIH)", "holder": "I held the cash"})
-    st.dataframe(table, hide_index=True)
-    st.download_button("Download as CSV", table.to_csv(index=False), "my_tips_and_cash.csv", "text/csv")
+    if start > end:
+        st.error("The first date must not be after the second date.")
+    else:
+        rng = df[(df["work_date"] >= start) & (df["work_date"] <= end)].copy()
+        rng["work_date"] = pd.to_datetime(rng["work_date"])
+        cash_days = rng[rng["holder"] & rng["cih"].notna()]
+
+        m1, m2 = st.columns(2)
+        m1.metric("Tips total", f"{rng['tips'].sum():,.2f}")
+        m2.metric("Cash in hand", f"{cash_days['cih'].sum():,.2f}")
+
+        sub_tips, sub_cash = st.tabs(["Tips", "Cash in hand"])
+        with sub_tips:
+            if rng.empty:
+                st.info("No days in this range.")
+            else:
+                st.altair_chart(bar_chart(rng, "tips", "Tips", "#1f77b4", rng["tips"].sum()))
+        with sub_cash:
+            if cash_days.empty:
+                st.info("You did not hold the cash on any day in this range.")
+            else:
+                st.altair_chart(bar_chart(cash_days, "cih", "Cash in hand", "#ff7f0e", cash_days["cih"].sum()))
+
+        with st.expander("Show the rows"):
+            table = rng.assign(work_date=rng["work_date"].dt.date)[["work_date", "tips", "cih", "holder"]]
+            table = table.rename(columns={"tips": "Tips", "cih": "Cash in hand (CIH)", "holder": "I held the cash"})
+            st.dataframe(table, hide_index=True)
+            st.download_button("Download as CSV", table.to_csv(index=False), "my_tips_and_cash.csv", "text/csv")
+
+# ---------- one day ----------
+with tab_day:
+    pick = st.date_input("Date", value=min(max(today(), first), last),
+                         min_value=first, max_value=last, key="pick")
+    day_rows = df[df["work_date"] == pick]
+    if day_rows.empty:
+        st.info(f"There is no entry in the file for {pick:%A} {pick}.")
+    else:
+        held = day_rows[day_rows["holder"] & day_rows["cih"].notna()]
+        st.subheader(f"{pick:%A} {pick}")
+        d1, d2 = st.columns(2)
+        d1.metric("Tips", f"{day_rows['tips'].sum():,.2f}")
+        d2.metric("Cash in hand", f"{held['cih'].sum():,.2f}" if len(held) else "-")
+        if held.empty:
+            st.caption("You did not hold the cash that day.")
